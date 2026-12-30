@@ -35,6 +35,38 @@ suite("Extension Test Suite", () => {
     );
   });
 
+  test("resolves user tasks from the active profile instead of a folder", async () => {
+    const userTasks = vscode.Uri.parse(
+      "vscode-userdata:/User/profiles/example/tasks.json",
+    );
+    for (const scope of [
+      vscode.TaskScope.Global,
+      vscode.TaskScope.Workspace,
+    ] as const) {
+      const task = new vscode.Task(
+        { type: "shell" },
+        scope,
+        "build",
+        "Workspace",
+      );
+      assert.strictEqual(
+        (await getTaskSourceUri(task, async () => userTasks))?.toString(),
+        userTasks.toString(),
+      );
+    }
+    const folder = createWorkspaceFolder();
+    const folderTask = new vscode.Task(
+      { type: "shell" },
+      folder,
+      "build",
+      "Workspace",
+    );
+    assert.strictEqual(
+      (await getTaskSourceUri(folderTask, async () => userTasks))?.toString(),
+      vscode.Uri.joinPath(folder.uri, ".vscode", "tasks.json").toString(),
+    );
+  });
+
   test("finds nested workspace task source URI without using task path", () => {
     const workspaceFolder = createWorkspaceFolder();
     const nestedTasksJsonUri = vscode.Uri.joinPath(

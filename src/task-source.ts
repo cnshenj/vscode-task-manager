@@ -120,12 +120,13 @@ export async function openTaskSourceDocument(
 
 export async function getTaskSourceUri(
   task: vscode.Task,
+  resolveUserTasks: () => Promise<vscode.Uri> = openUserTasksUri,
 ): Promise<vscode.Uri | undefined> {
   const taskType = getTaskDefinitionString(task, "type")?.toLocaleLowerCase();
   const taskSource = task.source.toLocaleLowerCase();
 
   if (taskSource === "workspace") {
-    return await getWorkspaceTaskSourceUri(task);
+    return await getWorkspaceTaskSourceUri(task, resolveUserTasks);
   }
 
   const workspaceFolder = getTaskWorkspaceFolder(task);
@@ -159,12 +160,30 @@ export async function getTaskSourceUri(
 
 async function getWorkspaceTaskSourceUri(
   task: vscode.Task,
+  resolveUserTasks: () => Promise<vscode.Uri>,
 ): Promise<vscode.Uri | undefined> {
-  if (
-    task.scope === vscode.TaskScope.Workspace &&
-    vscode.workspace.workspaceFile
-  ) {
-    return vscode.workspace.workspaceFile;
+  if (task.scope === vscode.TaskScope.Global) {
+    return resolveUserTasks();
+  }
+  if (task.scope === vscode.TaskScope.Workspace) {
+    const workspaceFile = vscode.workspace.workspaceFile;
+    // VS Code also exposes user tasks as workspace-scoped; folder tasks
+    // have a WorkspaceFolder instead. Prefer the workspace file on a tie.
+    if (!workspaceFile) {
+      return resolveUserTasks();
+    }
+    const settings = vscode.workspace.getConfiguration().inspect<{
+      tasks?: { label?: string; taskName?: string }[];
+    }>("tasks");
+    const hasTask = (
+      tasks: { label?: string; taskName?: string }[] | undefined,
+    ) =>
+      Array.isArray(tasks) &&
+      tasks.some((entry) => (entry?.label ?? entry?.taskName) === task.name);
+    return hasTask(settings?.globalValue?.tasks) &&
+      !hasTask(settings?.workspaceValue?.tasks)
+      ? resolveUserTasks()
+      : workspaceFile;
   }
 
   const workspaceFolder = getTaskWorkspaceFolder(task);
@@ -176,6 +195,37 @@ async function getWorkspaceTaskSourceUri(
     (await findWorkspaceTaskSourceUriInWorkspace(task, workspaceFolder)) ??
     vscode.Uri.joinPath(workspaceFolder.uri, ".vscode", "tasks.json")
   );
+}
+
+// The built-in command resolves the active local or remote profile, but it
+// returns before the editor opens. Never reuse the active workspace tasks file.
+async function openUserTasksUri(): Promise<vscode.Uri> {
+  let listener: vscode.Disposable | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await new Promise<vscode.Uri>((resolve, reject) => {
+      const check = (editor: vscode.TextEditor | undefined) => {
+        const uri = editor?.document.uri;
+        if (
+          uri?.scheme === "vscode-userdata" &&
+          uri.path.endsWith("/tasks.json")
+        ) {
+          resolve(uri);
+        }
+      };
+      listener = vscode.window.onDidChangeActiveTextEditor(check);
+      timer = setTimeout(
+        () => reject(new Error("User tasks editor did not open.")),
+        10000,
+      );
+      void vscode.commands
+        .executeCommand("workbench.action.tasks.openUserTasks")
+        .then(() => check(vscode.window.activeTextEditor), reject);
+    });
+  } finally {
+    listener?.dispose();
+    clearTimeout(timer);
+  }
 }
 
 async function findWorkspaceTaskSourceUriInWorkspace(
